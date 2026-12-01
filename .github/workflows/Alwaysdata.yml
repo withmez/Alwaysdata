@@ -1,0 +1,123 @@
+name: Alwaysdata 保活登录
+
+# 每个月自动登录一次
+# 同时支持手动运行
+on:
+  schedule:
+    # UTC 00:00
+    # 每月的1号
+    - cron: '0 0 1 * *'
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  login:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+
+      # ─────────────────────────────────────────
+      # 1. 检出代码
+      # ─────────────────────────────────────────
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      # ─────────────────────────────────────────
+      # 2. Python
+      # ─────────────────────────────────────────
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # ─────────────────────────────────────────
+      # 3. 安装依赖
+      # ─────────────────────────────────────────
+      - name: 安装依赖
+        run: |
+          pip install requests python-dotenv
+
+      # ─────────────────────────────────────────
+      # 4. Alwaysdata 登录
+      # ─────────────────────────────────────────
+      - name: 执行登录
+        env:
+          ALWAYSDATA_EMAIL: ${{ secrets.ALWAYSDATA_EMAIL }}
+          ALWAYSDATA_PASSWORD: ${{ secrets.ALWAYSDATA_PASSWORD }}
+
+          # Telegram 可选
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+          TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+
+        run: |
+          python Alwaysdata.py
+
+      # ─────────────────────────────────────────
+      # 5. Keepalive
+      # 防止 GitHub 长时间没有仓库活动
+      # ─────────────────────────────────────────
+      - name: Keepalive
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .keepalive.txt
+          git rm -q --ignore-unmatch .keepalive || true
+
+          git add .keepalive.txt
+
+          git commit \
+            -m "chore: keepalive $(date -u +%Y-%m-%d)" \
+            || echo "无变化，跳过提交"
+
+          git push
+
+      # ─────────────────────────────────────────
+      # 6. 删除旧的 Actions 运行记录
+      # 只保留最新一次
+      # ─────────────────────────────────────────
+      - name: 清理旧 Actions 运行记录
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+        run: |
+          echo "正在获取旧的 workflow runs..."
+
+          RUNS=$(gh run list \
+            --workflow "Alwaysdata 保活登录" \
+            --limit 100 \
+            --json databaseId \
+            --jq '.[1:] | .[].databaseId')
+
+          if [ -z "$RUNS" ]; then
+            echo "没有需要删除的旧运行记录。"
+            exit 0
+          fi
+
+          for RUN_ID in $RUNS; do
+            echo "删除 Run ID: $RUN_ID"
+            gh run delete "$RUN_ID" || true
+          done
+
+          echo "旧运行记录清理完成。"
+
+      # ─────────────────────────────────────────
+      # 7. 登录失败时保存调试页面
+      # ─────────────────────────────────────────
+      - name: 登录失败时上传调试页面
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: login-debug-page
+          path: |
+            login_failed.html
+            login_2fa.html
+          if-no-files-found: ignore
+          retention-days: 7
